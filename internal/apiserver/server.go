@@ -9,6 +9,7 @@ import (
 	"miniblog/internal/apiserver/biz"
 	"miniblog/internal/apiserver/model"
 	"miniblog/internal/pkg/contextx"
+	"miniblog/internal/pkg/known"
 	"miniblog/internal/pkg/log"
 	"miniblog/internal/pkg/server"
 	"miniblog/internal/pkg/validation"
@@ -79,34 +80,21 @@ type ServerConfig struct {
 
 // NewUnionServer 根据配置创建联合服务器.
 func (cfg *Config) NewUnionServer() (*UnionServer, error) {
-	// 一些初始化代码
-
-	// 初始化 token 包
-	token.Init(cfg.JWTKey, "userID", 2*time.Hour)
-
-	// 注册租赁，在之后调用 where.T(ctx)，就相当于加了个 userID = 用户明确的用户ID 的条件
+	// 注册租户解析函数，通过上下文获取用户 ID
+	//nolint: gocritic
 	where.RegisterTenant("userID", func(ctx context.Context) string {
 		return contextx.UserID(ctx)
 	})
 
-	// 创建服务配置，这些配置可用来创建服务器
-	serverConfig, err := cfg.NewServerConfig()
-	if err != nil {
-		return nil, err
-	}
+	// 初始化 token 包的签名密钥、认证 Key 及 Token 默认过期时间
+	token.Init(cfg.JWTKey, known.XUserID, cfg.Expiration)
 
 	log.Infow("Initializing federation server", "server-mode", cfg.ServerMode)
 
-	// 根据服务模式创建对应的服务实例
-	// 实际企业开发中，可以根据需要只选择一种服务器模式.
-	// 这里为了方便给你展示，通过 cfg.ServerMode 同时支持了 Gin 和 GRPC 2 种服务器模式.
-	// 默认为 gRPC 服务器模式.
-	var srv server.Server
-	switch cfg.ServerMode {
-	case GinServerMode:
-		srv, err = serverConfig.NewGinServer(), nil
-	default:
-		srv, err = serverConfig.NewGRPCServerOr()
+	// 创建服务配置，这些配置可用来创建服务器
+	srv, err := InitializeWebServer(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	return &UnionServer{srv: srv}, nil
@@ -178,4 +166,22 @@ type UserRetriever struct {
 // GetUser 根据用户 ID 获取用户信息.
 func (r *UserRetriever) GetUser(ctx context.Context, userID string) (*model.UserM, error) {
 	return r.store.User().Get(ctx, where.F("userID", userID))
+}
+
+// ProvideDB 根据配置提供一个数据库实例。
+func ProvideDB(cfg *Config) (*gorm.DB, error) {
+	return cfg.NewDB()
+}
+
+func NewWebServer(serverMode string, serverConfig *ServerConfig) (server.Server, error) {
+	// 根据服务模式创建对应的服务实例
+	// 实际企业开发中，可以根据需要只选择一种服务器模式.
+	// 这里为了方便给你展示，通过 cfg.ServerMode 同时支持了 Gin 和 GRPC 2 种服务器模式.
+	// 默认为 gRPC 服务器模式.
+	switch serverMode {
+	case GinServerMode:
+		return serverConfig.NewGinServer(), nil
+	default:
+		return serverConfig.NewGRPCServerOr()
+	}
 }
